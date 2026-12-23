@@ -54,6 +54,20 @@ enum Phrases {
         guard w.count >= 2 else { return false }
         return (1..<w.count).contains { greet.contains(w[$0 - 1]) && name.contains(w[$0]) }
     }
+    /// People stop to think. After these words the sentence is not finished, so a pause there is not the end.
+    static let open: Set<String> = Set("""
+        and or but so because if when while then than that which who where like as with without for from to of in on at by into about
+        a an the my your our their his her its this these those some every each any more very really just also maybe is are was were be can could should would will want need make let let's
+        i i'm we we're they it's um uh umm uhh hmm hm er erm wait basically actually
+        """.split(whereSeparator: { $0.isWhitespace }).map(String.init))
+    /// How long to wait in a pause before sending: longer in the middle of a sentence, and in a long message, where people think more.
+    static func pause(_ s: String, base: Double) -> Double {
+        let w = words(s); guard let last = w.last else { return base }
+        return base * (open.contains(last) ? 3.5 : w.count > 25 ? 2 : 1)
+    }
+    /// "Wispr" alone, only as the very first word after silence. Used when "Talk freely" is on.
+    static let shortName: Set<String> = ["wispr", "whisper", "wisper", "vispr", "wispa"]
+    static func isShortWake(_ s: String) -> Bool { let w = words(s); return w.count <= 6 && w.first.map(shortName.contains) == true }
     static func endsWith(_ s: String, _ options: [[String]]) -> Bool {
         let w = words(s)
         return options.contains { w.count >= $0.count && Array(w.suffix($0.count)) == $0 }
@@ -73,6 +87,7 @@ enum Phrases {
     }
     /// In follow-up time "Hey Wispr" is not needed, but people say it out of habit. Characters to drop at the start.
     static func headLength(_ s: String) -> Int {
+        if let r = s.range(of: #"^\s*(?:wispr|whisper|wisper)(?:\s+flow)?\s*[,.!?…—–]+\s*"#, options: [.regularExpression, .caseInsensitive]) { return s[r].count }
         guard let r = s.range(of: #"^\s*[\w]+[\s,]+[\w]+(?:\s+flow)?[\s,.!?…—–-]*"#, options: [.regularExpression, .caseInsensitive]) else { return 0 }
         let w = words(String(s[r])); return w.count >= 2 && greet.contains(w[0]) && name.contains(w[1]) ? s[r].count : 0
     }

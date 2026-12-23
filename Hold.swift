@@ -35,6 +35,8 @@ extension Phrases {
     static func hold(_ s: String) -> End {
         guard let m = match(s, find) else { return .none }
         let head = s[..<m.at.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+        // "Don't send it yet" is said to the helper, not to the agent, also in one breath.
+        if words(String(s[m.at])).filter({ $0 != "over" }).last == "yet" { return .clear }
         return m.lead || head.isEmpty || ".!?…".contains(head.last!) ? .clear : .sentence
     }
     static func holdPatience(_ e: End, words run: Double) -> Double? {

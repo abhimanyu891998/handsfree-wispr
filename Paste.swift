@@ -3,7 +3,9 @@ import AppKit
 /// send: press Enter. hold: leave the text in the box. cancel: throw the text away.
 enum Mode {
     case send, hold, cancel
-    func tail(_ s: String) -> Int { self == .hold ? Phrases.holdTail(s) : Phrases.tailLength(s, cancel: self == .cancel) }
+    /// False when a pause ended the message: then there is no "over" to take out.
+    static var word = true
+    func tail(_ s: String) -> Int { self != .cancel && !Mode.word ? 0 : self == .hold ? Phrases.holdTail(s) : Phrases.tailLength(s, cancel: self == .cancel) }
 }
 /// Takes the command word out of Wispr's text while it is on its way to the app, so it never appears.
 /// Runs only between "over" and the paste, and only acts on a Command-V that another program sent.

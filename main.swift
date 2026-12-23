@@ -15,7 +15,9 @@ func log(_ s: String) {
 // MARK: Wispr
 
 enum Wispr {
+    static var dry = false   // test: listen and decide, but touch nothing
     static func open(_ action: String) {
+        if dry { return }
         let c = NSWorkspace.OpenConfiguration(); c.activates = false
         NSWorkspace.shared.open(URL(string: "wispr-flow://\(action)")!, configuration: c) { _, e in
             if let e { log("link failed: \(e.localizedDescription)") }
@@ -74,7 +76,7 @@ final class Ear: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
         r.requiresOnDeviceRecognition = true
         r.shouldReportPartialResults = true
         r.taskHint = .dictation
-        r.contextualStrings = ["Hey Wispr", "Hey Whisper", "over", "just send it", "don't send this", "cancel that"]
+        r.contextualStrings = ["Hey Wispr", "Hey Whisper", "over", "just send it", "don't send this", "cancel that"] + (App.free ? ["Wispr"] : [])
         return r
     }
     /// The built-in microphone is used on purpose: opening AirPods' microphone all day would spoil their sound.
@@ -107,7 +109,7 @@ final class Ear: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
         lastSound = Date(); take(b)
     }
 
-    private func take(_ b: AVAudioPCMBuffer) {
+    fileprivate func take(_ b: AVAudioPCMBuffer) {
         guard let d = b.floatChannelData?[0], b.frameLength > 0 else { return }
         var sum: Float = 0
         for i in 0..<Int(b.frameLength) { sum += d[i] * d[i] }
@@ -156,14 +158,36 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Follow-up time: after a send, Wispr opens again for a few seconds, so the next message needs no "Hey Wispr".
     var follow: Date?, talked = false
     var followSecs: Int { get { UserDefaults.standard.object(forKey: "followSecs") as? Int ?? 0 } set { UserDefaults.standard.set(newValue, forKey: "followSecs") } }
+    /// Talk freely: "Wispr" alone wakes it, a pause sends, and it listens again after each message.
+    static var free: Bool { get { Wispr.dry || UserDefaults.standard.bool(forKey: "free") } set { UserDefaults.standard.set(newValue, forKey: "free") } }
+    static var pauseSecs: Double { get { UserDefaults.standard.object(forKey: "pauseSecs") as? Double ?? 2 } set { UserDefaults.standard.set(newValue, forKey: "pauseSecs") } }
+    var listenSecs: Int { Self.free ? 60 : followSecs }
+    var prompt: String { Self.free ? "Say “Wispr”" : "Say “Hey Wispr”" }
+    var pauser: Timer?, lastEnd = Phrases.End.none, lastMode = Mode.send, lastHeard = "", dryLog: [String] = []
+    /// Sends when you stop talking for a while. "Don't send this" and "cancel that" keep their own, shorter wait.
+    func watchPause() {
+        guard Self.free, pauser == nil else { return }
+        pauser = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
+            guard let self, self.state == .dictating, Self.free else { t.invalidate(); self?.pauser = nil; return }
+            let still = Date().timeIntervalSince(self.lastText)
+            guard self.talked, self.lastMode != .cancel, still > 0.5 else { return }
+            let need = Phrases.pause(self.lastHeard, base: Self.pauseSecs)
+            // The second half is for a noisy room: sound goes on, but no new words come.
+            guard self.ear.quiet >= need || still > need + 2 else { return }
+            log(String(format: "heard a pause: quiet %.2f s", self.ear.quiet))
+            // It may have been "don't send": then keep all the words in the box and do not press Enter.
+            if self.lastMode == .hold { self.finish(.hold, word: false); return }
+            self.finish(.send, word: self.lastEnd == .clear || self.lastEnd == .doubtful)
+        }
+    }
     func followUp(_ app: NSRunningApplication?, sent: Date = Date()) {
-        guard followSecs > 0, state == .waiting, let app, Self.front == app else { return }
+        guard listenSecs > 0, state == .waiting, let app, Self.front == app else { return }
         // Wispr writes its history row when it is done with the last message. Then it can start again.
         guard let r = Wispr.newest(), r.id != before, r.pasted != nil else {
             if Date().timeIntervalSince(sent) < 2 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.followUp(app, sent: sent) } } else { log("no follow-up: Wispr was not ready") }
             return
         }
-        target = app; before = r.id; began = Date(); lastText = Date(); talked = false; follow = Date().addingTimeInterval(Double(followSecs))
+        target = app; before = r.id; began = Date(); lastText = Date(); talked = false; follow = Date().addingTimeInterval(Double(listenSecs)); lastEnd = .none; lastMode = .send
         state = .dictating; say("Keep talking, or stay quiet to stop"); ear.forget(); ear.always = true
         Wispr.open("start-hands-free"); log("follow-up open")
     }
@@ -171,7 +195,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func closeQuietly(_ why: String) {
         log("follow-up closed: \(why)"); state = .finishing; pending?.invalidate(); pending = nil; follow = nil; ear.forget(); ear.always = false
         paste.start(.cancel); Wispr.open("stop-hands-free")
-        DispatchQueue.main.asyncAfter(deadline: .now() + (talked ? 4 : 1.5)) { self.paste.stop(); if self.state == .finishing { self.rest("Say “Hey Wispr”") } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (talked ? 4 : 1.5)) { self.paste.stop(); if self.state == .finishing { self.rest(self.prompt) } }
     }
     var item: NSStatusItem!
     var note = "Starting", before: String?, began = Date(), lastText = Date(), pending: Timer?, target: NSRunningApplication?, watchdog: Timer?
@@ -192,7 +216,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var finds: Bool { get { !UserDefaults.standard.bool(forKey: "noFind") } set { UserDefaults.standard.set(!newValue, forKey: "noFind") } }
     /// Puts the cursor in a text box if it is not in one. Wispr pastes at the end, so this can run while you talk.
     func toBox(_ why: String, _ done: ((Bool) -> Void)? = nil) {
-        guard finds, AXIsProcessTrusted(), let a = Self.front, !skip.contains(a.bundleIdentifier ?? "") else { done?(true); return }
+        guard !Wispr.dry, finds, AXIsProcessTrusted(), let a = Self.front, !skip.contains(a.bundleIdentifier ?? "") else { done?(true); return }
         let t = Date()
         focus.go(a.processIdentifier) { r in
             if case .already = r {} else { log(String(format: "text box (%@) in %@: %@, %.2f s", why, a.localizedName ?? "?", "\(r)", Date().timeIntervalSince(t))) }
@@ -222,7 +246,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func listen() {
         guard NSWorkspace.shared.urlForApplication(toOpen: URL(string: "wispr-flow://")!) != nil else { say("Install Wispr Flow first, then choose Start listening"); return }
         guard ear.ready else { say("Turn on Dictation in System Settings > Keyboard, then choose Start listening"); return }
-        state = .waiting; say("Say “Hey Wispr”"); ear.always = false; ear.start()
+        state = .waiting; say(prompt); ear.always = false; ear.start()
     }
     func say(_ s: String) { note = s; draw() }
 
@@ -231,15 +255,20 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastText = Date()
         switch state {
         case .waiting:
+            if Self.free, Phrases.isShortWake(s) { wake(); return }
             if Phrases.isWake(s) { wake(); return }
             let w = Phrases.words(s).suffix(3)
             if w.count == 3, let i = w.firstIndex(where: { $0 == "hey" }), i <= w.startIndex + 1 { nearMiss(Array(w[i...]).joined(separator: " ")) }
         case .dictating:
-            if follow != nil, !talked { talked = true; say("Dictating. Say “over”"); log("follow-up: talking") }
+            // Right after the wake word its own last sound can still come in as a word. That is not talking.
+            if !talked, follow != nil || Date().timeIntervalSince(began) - ear.quiet > 0.6 { talked = true; if follow != nil { say(Self.free ? "Dictating. Pause to send" : "Dictating. Say “over”"); log("follow-up: talking") } }
+            watchPause()
             pending?.invalidate(); pending = nil
             let h = Phrases.hold(s), mode: Mode = Phrases.endsWith(s, Phrases.cancel) ? .cancel : h != .none ? .hold : .send
             let end = mode == .cancel ? .clear : mode == .hold ? h : Phrases.ending(s)
+            lastEnd = end; lastMode = mode; lastHeard = s
             guard end != .none else { return }
+            if Self.free, mode == .send, end == .sentence { return }   // "the game is over": the pause will send it, whole
             let seen = Date()
             pending = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in
                 guard let self, let need = mode == .hold ? Phrases.holdPatience(h, words: self.ear.lastRun) : Phrases.patience(end, alone: self.ear.shortWord) else { return }
@@ -257,15 +286,18 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func nearMiss(_ s: String) { if s != lastMiss { lastMiss = s; log("not a wake: \(s)") } }
 
     func wake() {
-        guard AXIsProcessTrusted() else { say("Allow Accessibility in System Settings"); sound("Basso"); permissions(); return }
-        follow = nil; target = Self.front; before = Wispr.newest()?.id; began = Date(); lastText = Date(); lastMiss = ""
-        state = .dictating; say("Dictating. Say “over”")
+        guard Wispr.dry || AXIsProcessTrusted() else { say("Allow Accessibility in System Settings"); sound("Basso"); permissions(); return }
+        follow = nil; target = Self.front; before = Wispr.newest()?.id; began = Date(); lastText = Date(); lastMiss = ""; talked = false; lastEnd = .none; lastMode = .send
+        state = .dictating; say(Self.free ? "Dictating. Pause to send" : "Dictating. Say “over”")
         ear.forget(); ear.always = true
         Wispr.open("start-hands-free"); sound("Tink"); log("wake")
-        toBox("wake") { ok in if !ok, self.state == .dictating { self.sound("Basso"); self.say("Click the text box you want, then say “over”") } }
+        toBox("wake") { ok in if !ok, self.state == .dictating { self.sound("Basso"); self.say("Click the text box you want" + (Self.free ? "" : ", then say “over”")) } }
     }
-    func finish(_ mode: Mode) {
+    /// `word`: a command word ended it, so it must come out of the text. After a pause "the game is over" stays whole.
+    func finish(_ mode: Mode, word: Bool = true) {
         guard state == .dictating else { return }
+        Mode.word = word
+        if Wispr.dry { dryEnd(mode, word); return }
         state = .finishing; pending?.invalidate(); pending = nil; ear.forget(); ear.always = false; let t0 = Date()
         // Something else came to the front while you talked, such as a meeting pop-up: go back, unless you are typing there.
         guard let t = target, let f = Self.front, f != t, !t.isTerminated else { toBox("send") { ok in self.stopAndSend(mode, ok, t0) }; return }
@@ -288,7 +320,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !caught { Keys.backspace(n) }
             DispatchQueue.main.asyncAfter(deadline: .now() + (caught ? 0 : 0.05)) {
                 if mode == .send { Keys.enter() }
-                self.sound(mode == .send ? "Pop" : "Bottle"); log(String(format: "%@ %.2f s in total", mode == .send ? "sent," : mode == .hold ? "kept, not sent," : "cancelled,", Date().timeIntervalSince(t0))); self.rest("Say “Hey Wispr”"); if mode == .send { self.followUp(self.target) }
+                self.sound(mode == .send ? "Pop" : "Bottle"); log(String(format: "%@ %.2f s in total", mode == .send ? "sent," : mode == .hold ? "kept, not sent," : "cancelled,", Date().timeIntervalSince(t0))); self.rest(self.prompt); if mode == .send { self.followUp(self.target) }
             }
         }
     }
@@ -311,7 +343,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if state != .off, Date().timeIntervalSince(ear.lastSound) > 5 { log("no audio, restarting microphone"); ear.start() }
         if state != .off, finds, let a = Self.front, !skip.contains(a.bundleIdentifier ?? "") { focus.remember(a.processIdentifier) }
         guard state == .dictating else { return }
-        if let r = Wispr.newest(), r.id != before, r.pasted != nil { log("ended by hand"); rest("Say “Hey Wispr”"); return }
+        if let r = Wispr.newest(), r.id != before, r.pasted != nil { log("ended by hand"); rest(prompt); return }
         if let f = follow, !talked {
             if Self.front != target { closeQuietly("other app"); return }
             // Someone may have just started: wait a little for the first word.
@@ -322,7 +354,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Wispr.open("stop-hands-free"); fail("Quiet for too long. Stopped, nothing sent")
         }
     }
-    func sound(_ n: String) { NSSound(named: n)?.play() }
+    func sound(_ n: String) { if Wispr.dry { return }; NSSound(named: n)?.play() }
 
     func draw() {
         guard item != nil else { return }
@@ -334,9 +366,13 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(m, state == .off ? "Start listening" : "Stop listening", #selector(toggle))
         add(m, "Find the text box for me", #selector(toggleFind)).state = finds ? .on : .off
         let a = add(m, "", #selector(toggleApp)); a.tag = 7; m.delegate = self
+        add(m, "Talk freely: a pause sends", #selector(toggleFree)).state = Self.free ? .on : .off
+        let p = NSMenuItem(title: "Pause before sending", action: nil, keyEquivalent: ""), pm = NSMenu()
+        for s in [1.5, 2, 3] { let i = add(pm, "\(s.formatted()) seconds", #selector(setPause)); i.representedObject = s; i.state = Self.pauseSecs == s ? .on : .off }
+        p.submenu = pm; p.isHidden = !Self.free; m.addItem(p)
         let k = NSMenuItem(title: "Keep listening after a message", action: nil, keyEquivalent: ""), km = NSMenu()
         for s in [0, 5, 10, 20, 30] { let i = add(km, s == 0 ? "Off" : "\(s) seconds", #selector(setFollow)); i.tag = s; i.state = followSecs == s ? .on : .off }
-        k.submenu = km; m.addItem(k)
+        k.submenu = km; k.isHidden = Self.free; m.addItem(k)
         let l = add(m, "Open at login", #selector(login)); l.state = SMAppService.mainApp.status == .enabled ? .on : .off
         add(m, "Show log", #selector(showLog))
         m.addItem(.separator()); add(m, "Quit Handsfree Wispr", #selector(quit))
@@ -348,6 +384,8 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         i.title = "Not in \(a.localizedName ?? "this app")"; i.representedObject = a.bundleIdentifier; i.isHidden = !finds
         i.state = skip.contains(a.bundleIdentifier ?? "") ? .on : .off
     }
+    @objc func toggleFree() { Self.free.toggle(); log("talk freely: \(Self.free)"); if state == .waiting { rest(prompt) } else { draw() } }
+    @objc func setPause(_ i: NSMenuItem) { if let s = i.representedObject as? Double { Self.pauseSecs = s }; draw() }
     @objc func setFollow(_ i: NSMenuItem) { followSecs = i.tag; draw() }
     @objc func toggleFind() { finds.toggle(); draw() }
     @objc func toggleApp(_ i: NSMenuItem) {
@@ -391,6 +429,32 @@ func check(_ list: String, _ out: String, _ locale: String, _ hints: Bool, _ pad
         if s != .authorized { try? "not authorized \(s.rawValue)".write(toFile: out, atomically: true, encoding: .utf8); exit(1) }; next() } }
 }
 
+extension App {
+    func dryEnd(_ mode: Mode, _ word: Bool) {
+        dryLog.append(String(format: "%.1f %@ word:%@ [%@]", Date().timeIntervalSince(dryStart), "\(mode)", "\(word)", dryText))
+        pending?.invalidate(); pending = nil; ear.forget(); ear.always = false; state = .waiting
+        guard mode == .send else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [self] in began = Date(); lastText = Date(); talked = false; follow = Date().addingTimeInterval(60); lastEnd = .none; lastMode = .send; state = .dictating; ear.forget(); ear.always = true }
+    }
+}
+var dryStart = Date(), dryText = ""
+/// `--talk sound out`: plays a sound file into the rules at normal speed, as if from the microphone. Nothing is typed or sent.
+func testTalk(_ path: String, _ out: String) {
+    Wispr.dry = true
+    let a = App(), f = try! AVAudioFile(forReading: URL(fileURLWithPath: path)), n = AVAudioFrameCount(f.processingFormat.sampleRate / 50)
+    a.state = .waiting
+    a.ear.onText = { dryText = $0; let w = a.state; a.heard($0); if w == .waiting, a.state == .dictating { a.dryLog.append(String(format: "%.1f wake [%@]", Date().timeIntervalSince(dryStart), $0)) } }
+    dryStart = Date(); var k = 0
+    Timer.scheduledTimer(withTimeInterval: 0.01, repeats: true) { t in
+        while Double(k) * 0.02 < Date().timeIntervalSince(dryStart) {
+            let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: n)!; k += 1
+            guard (try? f.read(into: b, frameCount: n)) != nil, b.frameLength > 0 else { t.invalidate(); try? (a.dryLog.joined(separator: "\n") + "\nend\n").write(toFile: out, atomically: true, encoding: .utf8); exit(0) }
+            a.ear.take(b)
+        }
+    }
+    NSApp.run()
+}
+
 /// `--paste out`: opens a small window for a moment, pastes into it and checks what arrives. Puts the clipboard back.
 func testPaste(_ out: String) {
     let b = NSPasteboard.general, old = b.string(forType: .string)
@@ -422,6 +486,7 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let args = CommandLine.arguments
 if args.count >= 3, args[1] == "--boxes" { listBoxes(args[2], args.count > 3 ? args[3] : nil) }
+if args.count == 4, args[1] == "--talk" { testTalk(args[2], args[3]) }
 if args.count == 3, args[1] == "--quiet" { testQuiet(args[2]) }
 if args.count == 3, args[1] == "--paste" { testPaste(args[2]) }
 if args.count == 7, args[1] == "--check" { check(args[2], args[3], args[4], args[5] == "hints", Double(args[6])!); app.run() }
