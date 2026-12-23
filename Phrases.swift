@@ -65,7 +65,7 @@ enum Phrases {
         let w = words(s); guard let last = w.last else { return base }
         return base * (open.contains(last) ? 3.5 : w.count > 25 ? 2 : 1)
     }
-    /// "Wispr" alone, only as the very first word after silence. Used when "Talk freely" is on.
+    /// "Wispr" alone, only as the very first word after silence.
     static let shortName: Set<String> = ["wispr", "whisper", "wisper", "vispr", "wispa"]
     static func isShortWake(_ s: String) -> Bool { let w = words(s); return w.count <= 6 && w.first.map(shortName.contains) == true }
     static func endsWith(_ s: String, _ options: [[String]]) -> Bool {

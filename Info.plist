@@ -9,6 +9,6 @@
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>Listens for “Hey Wispr” and “over”. Sound stays on this Mac and is not saved.</string>
-<key>NSSpeechRecognitionUsageDescription</key><string>Turns speech into words on this Mac to spot “Hey Wispr” and “over”.</string>
+<key>NSMicrophoneUsageDescription</key><string>Listens for “Wispr”, “over” and similar phrases. Sound stays on this Mac and is not saved.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Turns speech into words on this Mac to spot “Wispr”, “over” and similar phrases.</string>
 </dict></plist>

@@ -20,7 +20,7 @@ mkdir -p "$DEST"; rm -rf "$APP"; ditto "$CODE/build/Handsfree Wispr.app" "$APP"
 # macOS ties permissions to one exact build, so after an update it has to ask again.
 if [ -n "$OLD" ] && [ -z "$HW_DEST" ]; then tccutil reset All $ID >/dev/null 2>&1 || true; echo "Updated. macOS will ask for the permissions again."; fi
 [ -n "$HW_DEST" ] || open "$APP"
-echo "Done: $APP"; echo "Allow what macOS asks for. Then say: Hey Wispr ... over"
+echo "Done: $APP"; echo "Allow what macOS asks for. Then say: Wispr, talk, and stop."
 }
 HERE=""; [ -f "$0" ] && HERE="${0:A:h}"
 main "$@"

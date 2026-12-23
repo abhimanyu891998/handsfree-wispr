@@ -76,7 +76,7 @@ final class Ear: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate {
         r.requiresOnDeviceRecognition = true
         r.shouldReportPartialResults = true
         r.taskHint = .dictation
-        r.contextualStrings = ["Hey Wispr", "Hey Whisper", "over", "just send it", "don't send this", "cancel that"] + (App.free ? ["Wispr"] : [])
+        r.contextualStrings = ["Hey Wispr", "Hey Whisper", "over", "just send it", "don't send this", "cancel that", "Wispr"]
         return r
     }
     /// The built-in microphone is used on purpose: opening AirPods' microphone all day would spoil their sound.
@@ -158,11 +158,11 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Follow-up time: after a send, Wispr opens again for a few seconds, so the next message needs no "Hey Wispr".
     var follow: Date?, talked = false
     var followSecs: Int { get { UserDefaults.standard.object(forKey: "followSecs") as? Int ?? 0 } set { UserDefaults.standard.set(newValue, forKey: "followSecs") } }
-    /// Talk freely: "Wispr" alone wakes it, a pause sends, and it listens again after each message.
-    static var free: Bool { get { Wispr.dry || UserDefaults.standard.bool(forKey: "free") } set { UserDefaults.standard.set(newValue, forKey: "free") } }
+    /// Talk freely, on unless turned off: a pause sends, and it listens again after each message.
+    static var free: Bool { get { Wispr.dry || UserDefaults.standard.object(forKey: "free") as? Bool ?? true } set { UserDefaults.standard.set(newValue, forKey: "free") } }
     static var pauseSecs: Double { get { UserDefaults.standard.object(forKey: "pauseSecs") as? Double ?? 2 } set { UserDefaults.standard.set(newValue, forKey: "pauseSecs") } }
     var listenSecs: Int { Self.free ? 60 : followSecs }
-    var prompt: String { Self.free ? "Say “Wispr”" : "Say “Hey Wispr”" }
+    var prompt: String { "Say “Wispr”" }
     var pauser: Timer?, lastEnd = Phrases.End.none, lastMode = Mode.send, lastHeard = "", dryLog: [String] = []
     /// Sends when you stop talking for a while. "Don't send this" and "cancel that" keep their own, shorter wait.
     func watchPause() {
@@ -255,7 +255,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastText = Date()
         switch state {
         case .waiting:
-            if Self.free, Phrases.isShortWake(s) { wake(); return }
+            if Phrases.isShortWake(s) { wake(); return }
             if Phrases.isWake(s) { wake(); return }
             let w = Phrases.words(s).suffix(3)
             if w.count == 3, let i = w.firstIndex(where: { $0 == "hey" }), i <= w.startIndex + 1 { nearMiss(Array(w[i...]).joined(separator: " ")) }
