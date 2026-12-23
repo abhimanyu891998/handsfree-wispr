@@ -1,5 +1,3 @@
-<img src="icon/icon-1024.png" width="110" align="right" alt="">
-
 # Handsfree Wispr
 
 Use [Wispr Flow](https://wisprflow.ai) without touching your keyboard. Say **"Hey Wispr"**, talk, say **"over"**. It sends.
